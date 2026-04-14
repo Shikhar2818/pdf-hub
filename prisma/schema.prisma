@@ -1,0 +1,269 @@
+// PDF Hub — PostgreSQL schema (Auth-ready, files, jobs, billing hooks)
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  USER
+  PRO
+  ADMIN
+}
+
+enum PlanTier {
+  FREE
+  PREMIUM
+}
+
+enum BillingProvider {
+  STRIPE
+  MANUAL
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  INCOMPLETE
+}
+
+enum JobStatus {
+  PENDING
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+/// NextAuth / Auth.js compatible user
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  passwordHash  String?
+  role          UserRole  @default(USER)
+  planTier      PlanTier  @default(FREE)
+  /// Stripe customer id when billing is enabled
+  stripeCustomerId   String? @unique
+  stripeSubscriptionId String?
+  favoriteToolSlugs String[] @default([])
+
+  accounts      Account[]
+  sessions      Session[]
+  files         StoredFile[]
+  jobs          ProcessingJob[]
+  profile       UserProfile?
+  usageWindows  UsageWindow[]
+  usageEvents   UsageEvent[]
+  toolRuns      ToolRun[]
+  fileAssets    FileAsset[]
+  subscriptions Subscription[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model StoredFile {
+  id        String  @id @default(cuid())
+  userId    String?
+  user      User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  bucket    String
+  objectKey String
+  filename  String
+  mimeType  String
+  byteSize  Int
+  checksum  String?
+  fileAssets FileAsset[]
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([objectKey])
+}
+
+model ProcessingJob {
+  id         String    @id @default(cuid())
+  userId     String?
+  user       User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  toolSlug   String
+  status     JobStatus @default(PENDING)
+  inputKeys  String[]  @default([])
+  outputKey  String?
+  error      String?   @db.Text
+  metadata   Json?
+  toolRun    ToolRun?
+  fileAssets FileAsset[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([status])
+}
+
+model UserProfile {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  displayName String?
+  timezone    String   @default("UTC")
+  preferences Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model FileAsset {
+  id            String   @id @default(cuid())
+  userId        String
+  storedFileId  String?
+  jobId         String?
+  toolRunId     String?
+  storageDriver String
+  storageBucket String?
+  storageKey    String
+  filename      String
+  mimeType      String
+  byteSize      Int
+  checksum      String?
+  isTemporary   Boolean  @default(true)
+  retentionAt   DateTime?
+  deletedAt     DateTime?
+  metadata      Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  storedFile StoredFile?   @relation(fields: [storedFileId], references: [id], onDelete: SetNull)
+  job        ProcessingJob? @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  toolRun    ToolRun?      @relation("ToolRunFiles", fields: [toolRunId], references: [id], onDelete: SetNull)
+  outputFor  ToolRun?      @relation("ToolRunOutputFile")
+
+  @@index([userId, createdAt])
+  @@index([storageKey])
+  @@index([retentionAt])
+}
+
+model ToolRun {
+  id             String    @id @default(cuid())
+  userId         String
+  jobId          String?   @unique
+  toolSlug       String
+  status         JobStatus @default(PENDING)
+  inputFileCount Int       @default(0)
+  outputFileId   String?   @unique
+  startedAt      DateTime?
+  completedAt    DateTime?
+  durationMs     Int?
+  metadata       Json?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job       ProcessingJob? @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  outputFile FileAsset?    @relation("ToolRunOutputFile", fields: [outputFileId], references: [id], onDelete: SetNull)
+  files     FileAsset[]    @relation("ToolRunFiles")
+  usageEvents UsageEvent[]
+
+  @@index([userId, createdAt])
+  @@index([toolSlug])
+}
+
+model UsageWindow {
+  id          String   @id @default(cuid())
+  userId      String
+  windowMonth String
+  jobsCount   Int      @default(0)
+  aiCount     Int      @default(0)
+  ocrCount    Int      @default(0)
+  bytesUsed   BigInt   @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, windowMonth])
+  @@index([windowMonth])
+}
+
+model UsageEvent {
+  id          String   @id @default(cuid())
+  userId      String
+  toolRunId   String?
+  toolSlug    String
+  metric      String
+  units       Int      @default(1)
+  bytes       BigInt   @default(0)
+  wasLimited  Boolean  @default(false)
+  source      String   @default("web")
+  createdAt   DateTime @default(now())
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  toolRun ToolRun? @relation(fields: [toolRunId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([toolSlug, createdAt])
+}
+
+model Subscription {
+  id                    String             @id @default(cuid())
+  userId                String
+  provider              BillingProvider    @default(STRIPE)
+  status                SubscriptionStatus @default(INCOMPLETE)
+  currentPeriodStart    DateTime?
+  currentPeriodEnd      DateTime?
+  cancelAtPeriodEnd     Boolean            @default(false)
+  externalCustomerId    String?
+  externalSubscriptionId String?
+  metadata              Json?
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+}

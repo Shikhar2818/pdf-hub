@@ -1,0 +1,43 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pdfhub
+      POSTGRES_PASSWORD: pdfhub
+      POSTGRES_DB: pdfhub
+    ports:
+      - "5432:5432"
+    volumes:
+      - pdfhub_pg:/var/lib/postgresql/data
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: minio12345
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - pdfhub_minio:/data
+
+  pdf-worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    environment:
+      WORKER_SECRET: ${PDF_WORKER_SECRET:-dev-shared-secret-change-me}
+      TEMP_ROOT: /tmp/pdfhub_jobs
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+    ports:
+      - "8090:8090"
+    profiles:
+      - full
+
+volumes:
+  pdfhub_pg:
+  pdfhub_minio:
